@@ -1,0 +1,116 @@
+name: CoMapeo invite on emulators
+
+on:
+  push:
+    branches: [wifi-options]
+    paths: [.github/workflows/comapeo-invite.yml, vendor/**]
+  workflow_dispatch:
+    inputs:
+      build-run:
+        description: comapeo-build.yml run id for the APK (default the latest successful one)
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  apk:
+    name: Find the APK
+    runs-on: ubuntu-latest
+    outputs:
+      run-id: ${{ steps.find.outputs.run-id }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT: ${{ inputs.build-run }}
+        run: |
+          id=${INPUT:-$(gh run list -R $GITHUB_REPOSITORY -w comapeo-build.yml -b wifi-options --status success -L 1 --json databaseId -q '.[0].databaseId')}
+          echo "run-id=$id" >> $GITHUB_OUTPUT
+          echo "APK from comapeo-build run $id" >> $GITHUB_STEP_SUMMARY
+
+  invite:
+    name: "Invite (${{ matrix.target }} #${{ matrix.n }})"
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: google_apis, n: 1 }
+          - { target: google_apis, n: 2 }
+          - { target: google_apis, n: 3 }
+          - { target: google_apis, n: 4 }
+          - { target: google_apis, n: 5 }
+          - { target: aosp_atd, n: 1 }
+    env:
+      OUT: ${{ github.workspace }}/out
+      ANDROID_AVD_HOME: /home/runner/.config/.android/avd
+      MAESTRO_CLI_NO_ANALYTICS: 1
+      PHONES: emulator-5554,emulator-5556
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: comapeo-rc-x86_64
+          path: apk
+          run-id: ${{ needs.apk.outputs.run-id }}
+          github-token: ${{ github.token }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Create AVDs and start emulators
+        run: |
+          mkdir -p $OUT
+          echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          export PATH=$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH
+          IMG="system-images;android-34;${{ matrix.target }};x86_64"
+          sdkmanager --install emulator "$IMG" > /dev/null
+          for n in a b; do echo no | avdmanager create avd -n $n -k "$IMG" --force > /dev/null; done
+          OPTS="-no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048"
+          date +%s > $OUT/emu-start
+          nohup emulator @a -port 5554 $OPTS > $OUT/emu-a.log 2>&1 &
+          nohup emulator @b -port 5556 $OPTS > $OUT/emu-b.log 2>&1 &
+
+      - name: Install comapeo-qa and its tools
+        run: |
+          npm install -g ./vendor/comapeo-qa-0.0.0.tgz
+          comapeo-qa prepare
+
+      - name: Wait for boot and Wi-Fi, install the APK
+        run: |
+          source ci/lib.sh
+          E="emulator-5554 emulator-5556"
+          wait_boot $E
+          echo "booted in $(( $(date +%s) - $(cat $OUT/emu-start) ))s"
+          wait_wifi $E
+          for s in $E; do adb -s $s install -r apk/comapeo-rc-x86_64.apk; done
+          echo "comapeo-mobile $(cat apk/sha.txt)"
+
+      - name: Invite scenario
+        run: comapeo-qa run invite --phones $PHONES --app-id com.comapeo.rc --out $OUT/qa
+
+      - name: Collect
+        if: always()
+        run: |
+          for s in emulator-5554 emulator-5556; do
+            adb -s $s exec-out screencap -p > $OUT/final-$s.png || true
+            adb -s $s logcat -d > $OUT/logcat-$s.txt 2>/dev/null || true
+          done
+          free -m > $OUT/free.txt; uptime >> $OUT/free.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: invite-${{ matrix.target }}-${{ matrix.n }}
+          path: out
