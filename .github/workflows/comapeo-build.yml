@@ -25,7 +25,8 @@ jobs:
       EXPO_PUBLIC_E2E_TEST: "true"
       SENTRY_DISABLE_AUTO_UPLOAD: "true"
       HUSKY: "0"
-      # babel.config.js asserts these are set; dummies keep the build secret-free.
+      # babel.config.js asserts these three are set. The Mapbox token is public in the app; a secret only to keep it out of the repo.
+      MAPBOX_ACCESS_TOKEN: ${{ secrets.MAPBOX_ACCESS_TOKEN }}
       COMAPEO_METRICS_URL: https://metrics.invalid
       COMAPEO_METRICS_API_KEY: ci-dummy
     defaults:
@@ -69,9 +70,14 @@ jobs:
           npm run build:intl-polyfills
 
       - name: Prebuild
-        # MAPBOX_ACCESS_TOKEN unset here so app.config.js picks the MapLibre demo style as the backend default.
         run: |
           npx expo prebuild -p android --no-install
+          # Keep CI crashes out of Sentry's qa environment, and send errors only.
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i -E 's/(com\.comapeo\.core\.sentry\.environment" android:value=")[^"]*/\1ci/; s/(com\.comapeo\.core\.sentry\.tracesSampleRate" android:value=")[^"]*/\10/' $M
+          grep -n 'core.sentry' $M
+          grep -q 'sentry.environment" android:value="ci"' $M
+          grep -q 'sentry.tracesSampleRate" android:value="0"' $M
           # targetArmArchsOnly.js also pins ndk.abiFilters, which -PreactNativeArchitectures doesn't override.
           sed -i 's/abiFilters "armeabi-v7a", "arm64-v8a"/abiFilters "x86_64"/' android/app/build.gradle
           grep -n 'abiFilters\|signingConfig ' android/app/build.gradle
@@ -79,8 +85,6 @@ jobs:
 
       - name: Gradle assembleRelease
         working-directory: comapeo-mobile/android
-        env:
-          MAPBOX_ACCESS_TOKEN: ci-dummy
         run: ./gradlew assembleRelease -PreactNativeArchitectures=x86_64
 
       - name: Check the APK
