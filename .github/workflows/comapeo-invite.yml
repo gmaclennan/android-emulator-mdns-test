@@ -1,4 +1,4 @@
-name: CoMapeo invite on emulators
+name: CoMapeo scenarios on emulators
 
 on:
   push:
@@ -31,19 +31,15 @@ jobs:
           echo "APK from comapeo-build run $id" >> $GITHUB_STEP_SUMMARY
 
   invite:
-    name: "Invite (${{ matrix.target }} #${{ matrix.n }})"
+    name: "${{ matrix.scenario }} #${{ matrix.n }}"
     needs: apk
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: google_apis, n: 1 }
-          - { target: google_apis, n: 2 }
-          - { target: google_apis, n: 3 }
-          - { target: google_apis, n: 4 }
-          - { target: google_apis, n: 5 }
+        scenario: [invite, exchange]
+        n: [1, 2, 3, 4, 5]
     env:
       OUT: ${{ github.workspace }}/out
       ANDROID_AVD_HOME: /home/runner/.config/.android/avd
@@ -74,7 +70,7 @@ jobs:
           echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH
           echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
           export PATH=$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH
-          IMG="system-images;android-34;${{ matrix.target }};x86_64"
+          IMG="system-images;android-34;google_apis;x86_64"
           sdkmanager --install emulator "$IMG" > /dev/null
           for n in a b; do echo no | avdmanager create avd -n $n -k "$IMG" --force > /dev/null; done
           OPTS="-no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048"
@@ -97,8 +93,8 @@ jobs:
           for s in $E; do adb -s $s install -r apk/comapeo-rc-x86_64.apk; done
           echo "comapeo-mobile $(cat apk/sha.txt)"
 
-      - name: Invite scenario
-        run: comapeo-qa run invite --phones $PHONES --app-id com.comapeo.rc --out $OUT/qa
+      - name: Scenario
+        run: comapeo-qa run ${{ matrix.scenario }} --phones $PHONES --app-id com.comapeo.rc --out $OUT/qa
 
       - name: Collect
         if: always()
@@ -111,7 +107,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: invite-${{ matrix.target }}-${{ matrix.n }}
+          name: ${{ matrix.scenario }}-${{ matrix.n }}
           path: out
           # Maestro's screenshots and hierarchy are under .maestro/.
           include-hidden-files: true
