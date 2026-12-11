@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [exchange]
+        scenario: [invite, exchange]
         # The emulator's GNSS HAL can deadlock system_server when GPS stops (watchdog kill after 68 s).
         gps: [mock, none]
         n: [1, 2, 3, 4, 5]
@@ -78,8 +78,7 @@ jobs:
             echo no | avdmanager create avd -n $n -k "$IMG" --force > /dev/null
           done
           if [ "${{ matrix.gps }}" = none ]; then
-            avdmanager list avd
-            ls -la $ANDROID_AVD_HOME ~/.android/avd 2>&1 || true
+            # avdmanager writes to ~/.android/avd whatever ANDROID_AVD_HOME says.
             for c in $(find $HOME -path '*/[ab].avd/config.ini'); do
               sed -i '/^hw\.gps *=/d' $c; echo "hw.gps=no" >> $c; grep -H hw.gps $c
             done
