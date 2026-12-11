@@ -76,8 +76,14 @@ jobs:
           sdkmanager --install emulator "$IMG" > /dev/null
           for n in a b; do
             echo no | avdmanager create avd -n $n -k "$IMG" --force > /dev/null
-            if [ "${{ matrix.gps }}" = none ]; then echo "hw.gps=no" >> $ANDROID_AVD_HOME/$n.avd/config.ini; fi
           done
+          if [ "${{ matrix.gps }}" = none ]; then
+            avdmanager list avd
+            ls -la $ANDROID_AVD_HOME ~/.android/avd 2>&1 || true
+            for c in $(find $HOME -path '*/[ab].avd/config.ini'); do
+              sed -i '/^hw\.gps *=/d' $c; echo "hw.gps=no" >> $c; grep -H hw.gps $c
+            done
+          fi
           OPTS="-no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048"
           date +%s > $OUT/emu-start
           nohup emulator @a -port 5554 $OPTS > $OUT/emu-a.log 2>&1 &
@@ -102,6 +108,8 @@ jobs:
         if: matrix.gps == 'mock'
         run: |
           for s in emulator-5554 emulator-5556; do
+            # The shell needs the mock-location app op to add a test provider.
+            adb -s $s shell appops set --uid 2000 android:mock_location allow
             adb -s $s shell cmd location providers add-test-provider gps
             adb -s $s shell cmd location providers set-test-provider-enabled gps true
           done
@@ -117,8 +125,8 @@ jobs:
         if: always()
         run: |
           for s in emulator-5554 emulator-5556; do
-            adb -s $s exec-out screencap -p > $OUT/final-$s.png || true
-            adb -s $s logcat -d > $OUT/logcat-$s.txt 2>/dev/null || true
+            timeout 30 adb -s $s exec-out screencap -p > $OUT/final-$s.png || true
+            timeout 60 adb -s $s logcat -d > $OUT/logcat-$s.txt 2>/dev/null || true
           done
           free -m > $OUT/free.txt; uptime >> $OUT/free.txt
           grep -h -A3 "WATCHDOG KILLING" $OUT/logcat-*.txt > $OUT/watchdog.txt || echo "no watchdog kill" > $OUT/watchdog.txt
