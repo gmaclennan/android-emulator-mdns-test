@@ -1,0 +1,123 @@
+name: Runner probe
+
+on:
+  push:
+    branches: [wifi-options]
+    paths: [.github/workflows/runner-probe.yml, ci/**]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Can this runner boot an emulator at all, and what does it have?
+  boot:
+    name: "Boot probe (${{ matrix.runner }})"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            abi: arm64-v8a
+          - runner: macos-15-intel
+            abi: x86_64
+          - runner: ubuntu-24.04-arm
+            abi: arm64-v8a
+    steps:
+      - name: Machine
+        run: |
+          uname -a
+          if [ "$(uname)" = Darwin ]; then
+            sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize kern.hv_support || true
+          else
+            nproc; free -m; ls -l /dev/kvm || echo "no /dev/kvm"
+          fi
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Boot one emulator
+        run: |
+          IMG="system-images;android-34;google_apis;${{ matrix.abi }}"
+          sdkmanager --install emulator platform-tools "$IMG" > /dev/null || { echo "sdkmanager failed"; exit 1; }
+          if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+          export ANDROID_AVD_HOME=$HOME/avd; mkdir -p $ANDROID_AVD_HOME
+          echo no | avdmanager create avd -n p -k "$IMG" --force
+          "$ANDROID_HOME/emulator/emulator" -accel-check || true
+          "$ANDROID_HOME/emulator/emulator" @p -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 > emu.log 2>&1 &
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          start=$(date +%s)
+          for i in $(seq 120); do
+            [ "$($ADB -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && { echo "BOOTED in $(( $(date +%s) - start ))s"; exit 0; }
+            if ! pgrep -f qemu-system > /dev/null; then echo "emulator exited"; tail -30 emu.log; exit 1; fi
+            sleep 5
+          done
+          echo "NOT BOOTED after 10 min"; tail -30 emu.log; exit 1
+
+  # Three slimmer emulators on ubuntu-latest: ATD images and 2 GB each.
+  small:
+    name: "Three small emulators (${{ matrix.target }}, 2 GB)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aosp_atd, google_apis]
+    env:
+      OUT: ${{ github.workspace }}/out
+      ANDROID_AVD_HOME: /home/runner/.config/.android/avd
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build APKs
+        run: ./gradlew assembleDebug assembleDebugAndroidTest
+      - name: Create AVDs
+        run: |
+          echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          IMG="system-images;android-34;${{ matrix.target }};x86_64"
+          sdkmanager --install emulator "$IMG" > /dev/null
+          for n in a b c; do echo no | avdmanager create avd -n $n -k "$IMG" --force; done
+      - name: Start emulators
+        run: |
+          mkdir -p $OUT
+          free -m | tee $OUT/free-before.txt
+          OPTS="-no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048"
+          date +%s > $OUT/start
+          nohup emulator @a -port 5554 $OPTS > $OUT/emu-a.log 2>&1 &
+          nohup emulator @b -port 5556 $OPTS > $OUT/emu-b.log 2>&1 &
+          nohup emulator @c -port 5558 $OPTS > $OUT/emu-c.log 2>&1 &
+      - name: Discover and connect
+        run: |
+          source ci/lib.sh
+          E="emulator-5554 emulator-5556 emulator-5558"
+          wait_boot $E
+          echo "all booted in $(( $(date +%s) - $(cat $OUT/start) ))s"
+          wait_wifi $E
+          ping_all $E
+          install_all $E
+          advertise emulator-5556 NsdTest-Emulator2
+          advertise emulator-5558 NsdTest-Emulator3
+          sleep 5
+          run_tests emulator-5554 NsdTest-Emulator2,NsdTest-Emulator3
+          free -m | tee $OUT/free-after.txt
+          uptime
+      - name: Collect logs
+        if: always()
+        run: |
+          source ci/lib.sh
+          collect emulator-5554 emulator-5556 emulator-5558
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: small-${{ matrix.target }}
+          path: out
