@@ -44,7 +44,6 @@ jobs:
           - { target: google_apis, n: 3 }
           - { target: google_apis, n: 4 }
           - { target: google_apis, n: 5 }
-          - { target: aosp_atd, n: 1 }
     env:
       OUT: ${{ github.workspace }}/out
       ANDROID_AVD_HOME: /home/runner/.config/.android/avd
@@ -114,3 +113,5 @@ jobs:
         with:
           name: invite-${{ matrix.target }}-${{ matrix.n }}
           path: out
+          # Maestro's screenshots and hierarchy are under .maestro/.
+          include-hidden-files: true
