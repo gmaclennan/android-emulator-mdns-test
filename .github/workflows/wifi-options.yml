@@ -88,7 +88,7 @@ jobs:
   # Three emulators with Wi-Fi on TAP devices on one host bridge, plus a host-side peer
   # standing in for Desktop.
   wifi-tap-bridge:
-    name: "Wi-Fi TAP bridge, 3 emulators + host peer (API 34)"
+    name: "Wi-Fi TAP bridge, host on 10.0.2.200 (API 34)"
     runs-on: ubuntu-latest
     timeout-minutes: 50
     env:
@@ -125,11 +125,10 @@ jobs:
       - name: Bridge, TAPs and DHCP
         run: |
           mkdir -p $OUT
-          sudo apt-get install -y -qq dnsmasq-base
           pip install -q zeroconf
           sudo ip link add br0 type bridge
           echo 0 | sudo tee /sys/class/net/br0/bridge/multicast_snooping
-          sudo ip addr add 192.168.77.1/24 dev br0
+          sudo ip addr add 10.0.2.200/24 dev br0
           sudo ip link set br0 up
           for i in 0 1 2; do
             sudo ip tuntap add dev tap$i mode tap user $(whoami)
@@ -141,11 +140,7 @@ jobs:
           sudo iptables -I FORWARD -i br0 -j ACCEPT
           sudo iptables -I FORWARD -o br0 -j ACCEPT
           sudo sysctl -w net.ipv4.ip_forward=1
-          sudo iptables -t nat -A POSTROUTING -s 192.168.77.0/24 ! -o br0 -j MASQUERADE
-          sudo dnsmasq --interface=br0 --bind-interfaces --port=0 \
-            --dhcp-range=192.168.77.50,192.168.77.150,12h \
-            --dhcp-option=3,192.168.77.1 --dhcp-option=6,8.8.8.8 \
-            --log-dhcp --log-facility=$OUT/dnsmasq.log --pid-file=/tmp/dnsmasq.pid
+          sudo nohup timeout 600 tcpdump -ni br0 -c 200 > $OUT/br0-tcpdump.txt 2>&1 &
           ip addr show br0
 
       - name: Start emulators
@@ -166,7 +161,7 @@ jobs:
           install_all $E
           advertise emulator-5556 NsdTest-Emulator2
           advertise emulator-5558 NsdTest-Emulator3
-          python ci/host_peer.py 192.168.77.1 NsdTest-Host 240 > $OUT/host-peer.log 2>&1 &
+          python ci/host_peer.py 10.0.2.200 NsdTest-Host 240 > $OUT/host-peer.log 2>&1 &
           sleep 5
           rc=0
           run_tests emulator-5554 NsdTest-Emulator2,NsdTest-Emulator3,NsdTest-Host || rc=1
@@ -180,12 +175,71 @@ jobs:
           source ci/lib.sh
           collect emulator-5554 emulator-5556 emulator-5558
           free -m > $OUT/free.txt; nproc >> $OUT/free.txt
-          sudo chmod a+r $OUT/dnsmasq.log || true
-          tail -40 $OUT/dnsmasq.log || true
+          sudo chmod a+r $OUT/br0-tcpdump.txt || true
           ip neigh show dev br0 | tee $OUT/host-neigh.txt
           for s in emulator-5554 emulator-5556 emulator-5558; do echo "== $s"; adb -s $s shell 'ip route; ip neigh' ; done | tee $OUT/emu-routes.txt
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: wifi-tap-bridge
+          path: out
+
+  # API 31+ emulators use netsim Wi-Fi, shared by every emulator on the host: no flags.
+  netsim-default:
+    name: "Default netsim Wi-Fi, 3 emulators (API 34)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OUT: ${{ github.workspace }}/out
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build APKs
+        run: ./gradlew assembleDebug assembleDebugAndroidTest
+      - name: Create AVDs
+        run: |
+          echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          IMG="system-images;android-34;google_apis;x86_64"
+          sdkmanager --install emulator "$IMG"
+          for n in a b c; do echo no | avdmanager create avd -n $n -k "$IMG" --force; done
+      - name: Start emulators
+        run: |
+          mkdir -p $OUT
+          OPTS="-no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072"
+          nohup emulator @a -port 5554 $OPTS > $OUT/emu-a.log 2>&1 &
+          nohup emulator @b -port 5556 $OPTS > $OUT/emu-b.log 2>&1 &
+          nohup emulator @c -port 5558 $OPTS > $OUT/emu-c.log 2>&1 &
+      - name: Discover and connect
+        run: |
+          source ci/lib.sh
+          E="emulator-5554 emulator-5556 emulator-5558"
+          wait_boot $E
+          wait_wifi $E
+          ping_all $E
+          install_all $E
+          advertise emulator-5556 NsdTest-Emulator2
+          advertise emulator-5558 NsdTest-Emulator3
+          sleep 5
+          run_tests emulator-5554 NsdTest-Emulator2,NsdTest-Emulator3
+      - name: Collect logs
+        if: always()
+        run: |
+          source ci/lib.sh
+          collect emulator-5554 emulator-5556 emulator-5558
+          free -m > $OUT/free.txt; nproc >> $OUT/free.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: netsim-default
           path: out
