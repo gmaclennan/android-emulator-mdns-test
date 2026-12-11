@@ -31,14 +31,16 @@ jobs:
           echo "APK from comapeo-build run $id" >> $GITHUB_STEP_SUMMARY
 
   invite:
-    name: "${{ matrix.scenario }} #${{ matrix.n }}"
+    name: "${{ matrix.scenario }}, ${{ matrix.gps }} #${{ matrix.n }}"
     needs: apk
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        scenario: [invite, exchange]
+        scenario: [exchange]
+        # The emulator's GNSS HAL can deadlock system_server when GPS stops (watchdog kill after 68 s).
+        gps: [mock, none]
         n: [1, 2, 3, 4, 5]
     env:
       OUT: ${{ github.workspace }}/out
@@ -72,7 +74,10 @@ jobs:
           export PATH=$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH
           IMG="system-images;android-34;google_apis;x86_64"
           sdkmanager --install emulator "$IMG" > /dev/null
-          for n in a b; do echo no | avdmanager create avd -n $n -k "$IMG" --force > /dev/null; done
+          for n in a b; do
+            echo no | avdmanager create avd -n $n -k "$IMG" --force > /dev/null
+            if [ "${{ matrix.gps }}" = none ]; then echo "hw.gps=no" >> $ANDROID_AVD_HOME/$n.avd/config.ini; fi
+          done
           OPTS="-no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048"
           date +%s > $OUT/emu-start
           nohup emulator @a -port 5554 $OPTS > $OUT/emu-a.log 2>&1 &
@@ -93,6 +98,18 @@ jobs:
           for s in $E; do adb -s $s install -r apk/comapeo-rc-x86_64.apk; done
           echo "comapeo-mobile $(cat apk/sha.txt)"
 
+      - name: Mock GPS provider
+        if: matrix.gps == 'mock'
+        run: |
+          for s in emulator-5554 emulator-5556; do
+            adb -s $s shell cmd location providers add-test-provider gps
+            adb -s $s shell cmd location providers set-test-provider-enabled gps true
+          done
+          # A mock provider only reports when told to.
+          nohup bash -c 'while true; do for s in emulator-5554 emulator-5556; do
+            adb -s $s shell cmd location providers set-test-provider-location gps --location 51.5007,-0.1246 --accuracy 5
+          done; sleep 2; done' > $OUT/mock-gps.log 2>&1 &
+
       - name: Scenario
         run: comapeo-qa run ${{ matrix.scenario }} --phones $PHONES --app-id com.comapeo.rc --out $OUT/qa
 
@@ -104,10 +121,12 @@ jobs:
             adb -s $s logcat -d > $OUT/logcat-$s.txt 2>/dev/null || true
           done
           free -m > $OUT/free.txt; uptime >> $OUT/free.txt
+          grep -h -A3 "WATCHDOG KILLING" $OUT/logcat-*.txt > $OUT/watchdog.txt || echo "no watchdog kill" > $OUT/watchdog.txt
+          cat $OUT/watchdog.txt
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: ${{ matrix.scenario }}-${{ matrix.n }}
+          name: ${{ matrix.scenario }}-${{ matrix.gps }}-${{ matrix.n }}
           path: out
           # Maestro's screenshots and hierarchy are under .maestro/.
           include-hidden-files: true
