@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.net.ServerSocket
@@ -132,6 +133,46 @@ class NsdDiscoveryTest {
             try { nsdManager.stopServiceDiscovery(discoveryListener) } catch (e: Exception) { Log.w(TAG, "stopDiscovery error", e) }
             try { nsdManager.unregisterService(registrationListener) } catch (e: Exception) { Log.w(TAG, "unregister error", e) }
             try { serverSocket.close() } catch (e: Exception) { Log.w(TAG, "close socket error", e) }
+        }
+    }
+
+    /**
+     * Waits until every service named in the comma-separated `expect` instrumentation argument is found.
+     */
+    @Test
+    fun discoverExpectedServices() {
+        val expected = InstrumentationRegistry.getArguments().getString("expect")
+            ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet().orEmpty()
+        assumeTrue("no expect argument", expected.isNotEmpty())
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
+        val found = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val allFound = CountDownLatch(1)
+
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(serviceType: String) {}
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                Log.i(TAG, "[expect] Service found: ${serviceInfo.serviceName}")
+                found.add(serviceInfo.serviceName)
+                if (found.containsAll(expected)) allFound.countDown()
+            }
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
+            override fun onDiscoveryStopped(serviceType: String) {}
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                Log.e(TAG, "[expect] Discovery start failed: $errorCode")
+            }
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+        }
+
+        nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+        try {
+            assertTrue(
+                "Expected $expected within ${DISCOVERY_TIMEOUT_SECONDS}s, found $found",
+                allFound.await(DISCOVERY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            )
+        } finally {
+            try { nsdManager.stopServiceDiscovery(listener) } catch (e: Exception) { /* ignore */ }
         }
     }
 
