@@ -1,0 +1,104 @@
+name: CoMapeo x86_64 build
+
+on:
+  push:
+    branches: [wifi-options]
+    paths: [.github/workflows/comapeo-build.yml]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: comapeo-mobile ref to build
+        default: develop
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: "Build comapeo-mobile ${{ inputs.ref || 'develop' }} (x86_64, com.comapeo.rc)"
+    # comapeo-mobile's own workflows note the APK build fails on ubuntu-26.04 (ubuntu-latest).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      # Same as eas.json's "test" profile, which BrowserStack uses.
+      APP_VARIANT: releaseCandidate
+      EXPO_PUBLIC_E2E_TEST: "true"
+      SENTRY_DISABLE_AUTO_UPLOAD: "true"
+      HUSKY: "0"
+      # babel.config.js asserts these are set; dummies keep the build secret-free.
+      COMAPEO_METRICS_URL: https://metrics.invalid
+      COMAPEO_METRICS_API_KEY: ci-dummy
+    defaults:
+      run:
+        working-directory: comapeo-mobile
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: digidem/comapeo-mobile
+          ref: ${{ inputs.ref || 'develop' }}
+          path: comapeo-mobile
+
+      - name: Free disk space
+        working-directory: .
+        run: |
+          sudo rm -rf /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          df -h /
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: comapeo-mobile/.nvmrc
+          cache: npm
+          cache-dependency-path: comapeo-mobile/package-lock.json
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          # Default is read-only off the default branch, which would make every run cold.
+          cache-read-only: false
+
+      - name: npm ci
+        run: npm ci
+
+      - name: Messages, translations and Intl polyfills
+        run: |
+          npm run extract-messages
+          npm run build:translations
+          npm run build:intl-polyfills
+
+      - name: Prebuild
+        # MAPBOX_ACCESS_TOKEN unset here so app.config.js picks the MapLibre demo style as the backend default.
+        run: |
+          npx expo prebuild -p android --no-install
+          # targetArmArchsOnly.js also pins ndk.abiFilters, which -PreactNativeArchitectures doesn't override.
+          sed -i 's/abiFilters "armeabi-v7a", "arm64-v8a"/abiFilters "x86_64"/' android/app/build.gradle
+          grep -n 'abiFilters\|signingConfig ' android/app/build.gradle
+          grep -q 'abiFilters "x86_64"' android/app/build.gradle
+
+      - name: Gradle assembleRelease
+        working-directory: comapeo-mobile/android
+        env:
+          MAPBOX_ACCESS_TOKEN: ci-dummy
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=x86_64
+
+      - name: Check the APK
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          AAPT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/aapt2
+          $AAPT dump badging $APK | head -3
+          $AAPT dump badging $APK | grep -q "package: name='com.comapeo.rc'"
+          unzip -l $APK | awk '{print $4}' | grep '^lib/' | tee ../libs.txt
+          ! grep -v '^lib/x86_64/' ../libs.txt
+          grep -q 'lib/x86_64/libreactnative.so' ../libs.txt
+          grep -q 'lib/x86_64/libnode.so' ../libs.txt
+          SHA=$(git rev-parse HEAD)
+          mkdir -p ../apk && cp $APK ../apk/comapeo-rc-x86_64.apk && echo "$SHA" > ../apk/sha.txt
+          ls -l ../apk
+          echo "Built comapeo-mobile $SHA ($(du -h $APK | cut -f1))" >> $GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: comapeo-rc-x86_64
+          path: apk

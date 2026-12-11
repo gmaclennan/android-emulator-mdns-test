@@ -3,7 +3,7 @@ name: Emulator Wi-Fi options
 on:
   push:
     branches: [wifi-options]
-    paths-ignore: [.github/workflows/runner-probe.yml]
+    paths-ignore: [.github/workflows/runner-probe.yml, .github/workflows/comapeo-build.yml]
   workflow_dispatch:
 
 permissions:
