@@ -13,6 +13,7 @@ jobs:
   # Can this runner boot an emulator at all, and what does it have?
   boot:
     name: "Boot probe (${{ matrix.runner }})"
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     strategy:
@@ -56,6 +57,7 @@ jobs:
   # Three slimmer emulators on ubuntu-latest: ATD images and 2 GB each.
   small:
     name: "Three small emulators (${{ matrix.target }}, 2 GB)"
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -120,4 +122,75 @@ jobs:
         if: always()
         with:
           name: small-${{ matrix.target }}
+          path: out
+
+  # The arm-only release APK on x86_64 emulators, through the images' ARM translation.
+  release-apk-invite:
+    name: "CoMapeo v14.2 (arm APK) invite on x86_64 (${{ matrix.target }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [google_apis, aosp_atd]
+    env:
+      OUT: ${{ github.workspace }}/out
+      ANDROID_AVD_HOME: /home/runner/.config/.android/avd
+      MAESTRO_CLI_NO_ANALYTICS: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Tools, APK and AVDs
+        run: |
+          mkdir -p $OUT
+          curl -fsSL https://get.maestro.mobile.dev | bash
+          echo "$HOME/.maestro/bin" >> $GITHUB_PATH
+          curl -fsSL -o comapeo.apk https://github.com/digidem/comapeo-mobile/releases/download/v14.2/comapeo-v14.2.apk
+          echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          IMG="system-images;android-34;${{ matrix.target }};x86_64"
+          sdkmanager --install emulator "$IMG" > /dev/null
+          for n in a b; do echo no | avdmanager create avd -n $n -k "$IMG" --force; done
+      - name: Start emulators
+        run: |
+          OPTS="-no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072"
+          nohup emulator @a -port 5554 $OPTS > $OUT/emu-a.log 2>&1 &
+          nohup emulator @b -port 5556 $OPTS > $OUT/emu-b.log 2>&1 &
+      - name: Install and check the app starts
+        run: |
+          source ci/lib.sh
+          wait_boot emulator-5554 emulator-5556
+          for s in emulator-5554 emulator-5556; do
+            adb -s $s shell getprop ro.product.cpu.abilist
+            adb -s $s shell getprop ro.dalvik.vm.native.bridge
+            adb -s $s install -r comapeo.apk
+          done
+          adb -s emulator-5554 shell monkey -p com.comapeo -c android.intent.category.LAUNCHER 1 > /dev/null
+          sleep 40
+          adb -s emulator-5554 shell pidof com.comapeo || echo "app not running"
+          adb -s emulator-5554 shell ps -A | grep -i comapeo || true
+          adb -s emulator-5554 exec-out screencap -p > $OUT/launch.png
+          adb -s emulator-5554 logcat -d | grep -E 'FATAL|AndroidRuntime|nodejs|NODEJS|libnode|native.bridge|houdini|ndk_translation' | tail -30 || true
+          adb -s emulator-5554 shell am force-stop com.comapeo
+      - name: Invite scenario
+        run: ci/invite.sh emulator-5554 emulator-5556
+      - name: Collect logs
+        if: always()
+        run: |
+          source ci/lib.sh
+          collect emulator-5554 emulator-5556
+          free -m > $OUT/free.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: release-apk-${{ matrix.target }}
           path: out

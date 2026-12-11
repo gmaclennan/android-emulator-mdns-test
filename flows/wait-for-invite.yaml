@@ -1,0 +1,9 @@
+# Invitee: wait until an invite is on screen, for PROJECT_NAME if given.
+appId: ${APP_ID || "com.comapeo"}
+env:
+  PROJECT_NAME: ${PROJECT_NAME || ".+"}
+---
+- extendedWaitUntil:
+    visible: Join
+    timeout: 60000
+- assertVisible: ${PROJECT_NAME}

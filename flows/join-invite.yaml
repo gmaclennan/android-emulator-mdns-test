@@ -1,0 +1,9 @@
+# Invitee: wait for an invite and join at once, in one Maestro session. Two
+# separate flows cost ~20 s of startup on the Moto between seeing the invite
+# and tapping Join, which brushes against the inviter's 30 s RPC timeout.
+appId: ${APP_ID || "com.comapeo"}
+env:
+  PROJECT_NAME: ${PROJECT_NAME || ".+"}
+---
+- runFlow: wait-for-invite.yaml
+- runFlow: accept-invite.yaml

@@ -1,0 +1,47 @@
+# Fresh install to the map screen. Handles the QA-name gate and the
+# notifications screen, which only some builds show.
+appId: ${APP_ID || "com.comapeo"}
+env:
+  DEVICE_NAME: ${DEVICE_NAME || "Lab Device"}
+---
+- launchApp:
+    clearState: true
+    permissions:
+      all: allow
+- extendedWaitUntil:
+    visible:
+      id: "(SET_QA_DEVICE_NAME.name-input|ONBOARDING.navigate-to-privacy-policy-btn)"
+    timeout: 30000
+- runFlow:
+    when:
+      visible:
+        id: SET_QA_DEVICE_NAME.name-input
+    commands:
+      - tapOn:
+          id: SET_QA_DEVICE_NAME.name-input
+      - inputText: ${DEVICE_NAME}
+      - hideKeyboard
+      - tapOn:
+          id: SET_QA_DEVICE_NAME.save-btn
+- tapOn:
+    id: ONBOARDING.navigate-to-privacy-policy-btn
+- tapOn: Next
+- tapOn:
+    id: ONBOARDING.device-name-inp
+- inputText: ${DEVICE_NAME}
+- hideKeyboard
+- tapOn:
+    id: ONBOARDING.add-name-btn
+- extendedWaitUntil:
+    visible:
+      id: "(ONBOARDING.notifications-not-now-btn|ONBOARDING.navigate-to-map-btn)"
+    timeout: 15000
+- runFlow:
+    when:
+      visible:
+        id: ONBOARDING.notifications-not-now-btn
+    commands:
+      - tapOn:
+          id: ONBOARDING.notifications-not-now-btn
+- tapOn:
+    id: ONBOARDING.navigate-to-map-btn

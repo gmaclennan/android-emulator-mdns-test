@@ -1,0 +1,10 @@
+# Invitee: join the invite already on screen.
+appId: ${APP_ID || "com.comapeo"}
+env:
+  PROJECT_NAME: ${PROJECT_NAME || ".+"}
+---
+- tapOn: Join
+- extendedWaitUntil:
+    visible: You have joined ${PROJECT_NAME}
+    timeout: 30000
+- tapOn: Done

@@ -1,0 +1,17 @@
+# Coordinator: on the invite screen, wait for the peer to be discovered and invite it.
+appId: ${APP_ID || "com.comapeo"}
+env:
+  PEER_NAME: ${PEER_NAME}
+  ROLE: ${ROLE || "Participant"}
+---
+- extendedWaitUntil:
+    visible: ${PEER_NAME}
+    timeout: 60000
+- tapOn: ${PEER_NAME}
+- tapOn: ${ROLE}
+- tapOn: Send Invite
+- assertVisible: Waiting for Device to Accept Invite
+- extendedWaitUntil:
+    visible: Accepted!
+    timeout: ${ACCEPT_TIMEOUT || 90000}
+- assertNotVisible: Something Went Wrong
