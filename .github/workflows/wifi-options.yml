@@ -180,7 +180,10 @@ jobs:
           source ci/lib.sh
           collect emulator-5554 emulator-5556 emulator-5558
           free -m > $OUT/free.txt; nproc >> $OUT/free.txt
-          sudo cat $OUT/dnsmasq.log | tail -40 || true
+          sudo chmod a+r $OUT/dnsmasq.log || true
+          tail -40 $OUT/dnsmasq.log || true
+          ip neigh show dev br0 | tee $OUT/host-neigh.txt
+          for s in emulator-5554 emulator-5556 emulator-5558; do echo "== $s"; adb -s $s shell 'ip route; ip neigh' ; done | tee $OUT/emu-routes.txt
       - uses: actions/upload-artifact@v7
         if: always()
         with:
